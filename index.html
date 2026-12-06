@@ -93,7 +93,7 @@ button:focus-visible,input:focus-visible{outline:2px solid #204c9c;outline-offse
 "use strict";
 const board = document.querySelector(".groups");
 const statusLine = document.querySelector(".status");
-const refreshMs = 15000;
+const refreshMs = 5000;
 let lastDraw = "";
 
 function setStatus(message, state = "") {
@@ -170,23 +170,34 @@ function render(draw) {
 const emptyDraw = () => Array.from({length: 8}, () =>
   Array.from({length: 8}, (_, slot) => [slot + 1, ""]));
 
-function placeTeams(rows) {
+function decodeAssignments(rows) {
+  return rows.map(([team, group, position, checked]) => ({
+    name: String(team ?? "").trim(),
+    group: parseSlot(group, "Groupe"),
+    position: parseSlot(position, "Position"),
+    checked: /^(true|vrai|1)$/i.test(String(checked ?? "").trim())
+  }));
+}
+
+function parseSlot(value, label) {
+  const match = new RegExp("^" + label + "\\s+0?([1-8])$", "i").exec(String(value ?? "").trim());
+  return match ? Number(match[1]) : 0;
+}
+
+function placeTeams(assignments) {
   const draw = emptyDraw();
   const used = new Set();
   const conflicts = new Set();
-  for (const [name = "", groupName = "", positionName = ""] of rows) {
-    const group = /^Groupe ([1-8])$/.exec(String(groupName).trim());
-    const position = /^Position ([1-8])$/.exec(String(positionName).trim());
-    const team = String(name).trim();
-    if (!team || !group || !position) continue;
-    const slot = "Groupe " + group[1] + " / Position " + position[1];
-    const entry = draw[group[1] - 1][position[1] - 1];
+  for (const {name, group, position} of assignments) {
+    if (!name || !group || !position) continue;
+    const slot = "Groupe " + group + " / Position " + position;
+    const entry = draw[group - 1][position - 1];
     if (used.has(slot)) {
       conflicts.add(slot);
       entry[1] = "";
     } else {
       used.add(slot);
-      entry[1] = team;
+      entry[1] = name;
     }
   }
   return {draw, conflicts: Array.from(conflicts)};
@@ -243,12 +254,9 @@ function parseCsv(text) {
 const drawNotice = document.getElementById("draw-notice");
 const drawNoticeTeam = document.getElementById("draw-notice-team");
 
-function updateDrawNotice(rows) {
-  const active = rows.findLast(([team, group, position, checked]) =>
-    /^(true|vrai|1)$/i.test(String(checked ?? "").trim()) &&
-    String(team ?? "").trim() &&
-    (!String(group ?? "").trim() || !String(position ?? "").trim()));
-  const name = String(active?.[0] ?? "").trim();
+function updateDrawNotice(assignments) {
+  const active = assignments.findLast(entry => entry.checked && entry.name);
+  const name = active && (!active.group || !active.position) ? active.name : "";
   if (drawNoticeTeam.textContent !== name) drawNoticeTeam.textContent = name;
   drawNotice.hidden = !name;
 }
@@ -269,11 +277,16 @@ async function refresh() {
     }
     const rows = parseCsv(await response.text());
     if (rows[0]?.length < 3 || !rows.length) throw new Error("En-têtes A à C requis");
-    const drawRows = rows.slice(1, 65);
-    render(placeTeams(drawRows).draw);
-    updateDrawNotice(drawRows);
+    const assignments = decodeAssignments(rows.slice(1, 65));
+    const {draw, conflicts} = placeTeams(assignments);
+    updateDrawNotice(assignments);
+    render(draw);
     hasData = true;
-    updateStatus();
+    if (conflicts.length) {
+      setStatus("Cases attribuées plusieurs fois · " + conflicts.join(" · "), "error");
+    } else {
+      updateStatus();
+    }
   } catch {
     setStatus(hasData ? "Connexion interrompue · dernier affichage conservé" : "Tirage momentanément indisponible", "error");
   } finally {
