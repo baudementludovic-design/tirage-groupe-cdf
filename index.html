@@ -59,12 +59,6 @@ button:focus-visible,input:focus-visible{outline:2px solid #204c9c;outline-offse
 .pair+.pair{border-top:2px solid #a9bfdf}
 .pair .entry{padding-right:clamp(24px,2.1vw,36px)}
 .pair::after{content:"VS";position:absolute;right:4px;top:50%;transform:translateY(-50%);border:1px solid #c0d0e7;border-radius:4px;background:white;color:#204c9c;font-size:clamp(8px,.63vw,11px);font-weight:850;line-height:1;padding:2px 3px;pointer-events:none}
-.current-draw{position:fixed;z-index:10;inset:0;display:grid;place-items:center;padding:24px;pointer-events:none;background:#142e59ad}
-.current-draw-card{width:min(980px,94vw);max-height:85vh;overflow:auto;pointer-events:auto;background:#fff;border-top:9px solid #da3832;border-radius:20px;box-shadow:0 24px 70px #0f244d8c;text-align:center;padding:clamp(24px,5vw,72px);color:#204c9c}
-.current-draw-card p{font-size:clamp(19px,3vw,42px);font-weight:700;margin:0 0 .45em}
-.current-draw-card strong{display:block;font-size:clamp(27px,6vw,82px);line-height:1.08;overflow-wrap:anywhere}
-
-[hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -80,12 +74,6 @@ button:focus-visible,input:focus-visible{outline:2px solid #204c9c;outline-offse
   <footer><p class="status" role="status">En attente du tirage</p></footer>
 </div>
 
-<aside id="current-draw" class="current-draw" aria-live="polite" hidden>
-  <div class="current-draw-card">
-    <p>Tirage en cours pour l’équipe</p>
-    <strong id="current-team"></strong>
-  </div>
-</aside>
 <script>
 "use strict";
 const board = document.querySelector(".groups");
@@ -199,16 +187,6 @@ function updateStatus() {
 const CSV_TIRAGE = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQmT9ex2UkmxZzhChFKc_3eRmS16dnwLUY2m6QSdGKAqgK4ozWExwwSIzrmkx4BrEBxzIqJYRC9T9-I/pub?gid=170833665&single=true&output=csv";
 let reading = false;
 let hasData = false;
-let latestCsv = "";
-
-const currentDraw = document.querySelector("#current-draw");
-const currentTeam = document.querySelector("#current-team");
-
-function showCurrentTeam(rows) {
-  const title = rows.map(row => String(row[4] ?? "").trim()).filter(Boolean).join(" · ");
-  if (currentTeam.textContent !== title) currentTeam.textContent = title;
-  currentDraw.hidden = !title;
-}
 
 function parseCsv(text) {
   const rows = [];
@@ -261,13 +239,9 @@ async function refresh() {
     if (!response.ok || response.headers.get("content-type")?.includes("text/html")) {
       throw new Error("CSV indisponible");
     }
-    const csv = await response.text();
-    const rows = parseCsv(csv);
+    const rows = parseCsv(await response.text());
     if (rows[0]?.length < 3 || !rows.length) throw new Error("En-têtes A à C requis");
-    const data = rows.slice(1, 65);
-    render(placeTeams(data).draw);
-    showCurrentTeam(data);
-    latestCsv = csv;
+    render(placeTeams(rows.slice(1, 65)).draw);
     hasData = true;
     updateStatus();
   } catch {
@@ -277,17 +251,6 @@ async function refresh() {
   }
 }
 
-if (location.hash === "#liaison-tirage" && window.parent !== window) {
-  document.body.hidden = true;
-  window.addEventListener("message", async event => {
-    if (event.source !== window.parent || event.data?.type !== "tirage:request" ||
-        typeof event.data.id !== "string") return;
-    if (!hasData && !reading) await refresh();
-    event.source.postMessage({
-      type: "tirage:response", id: event.data.id, csv: latestCsv
-    }, event.origin === "null" ? "*" : event.origin);
-  });
-}
 render(emptyDraw());
 refresh();
 new ResizeObserver(fitNames).observe(board);
