@@ -59,6 +59,8 @@ button:focus-visible,input:focus-visible{outline:2px solid #204c9c;outline-offse
 .pair+.pair{border-top:2px solid #a9bfdf}
 .pair .entry{padding-right:clamp(24px,2.1vw,36px)}
 .pair::after{content:"VS";position:absolute;right:4px;top:50%;transform:translateY(-50%);border:1px solid #c0d0e7;border-radius:4px;background:white;color:#204c9c;font-size:clamp(8px,.63vw,11px);font-weight:850;line-height:1;padding:2px 3px;pointer-events:none}
+.entry.draw-highlight{animation:draw-highlight 3s var(--draw-highlight-delay,0ms) linear both}
+@keyframes draw-highlight{0%,75%{box-shadow:inset 0 0 0 100vmax #da38323b}100%{box-shadow:inset 0 0 0 100vmax #da383200}}
 </style>
 </head>
 <body>
@@ -80,6 +82,8 @@ const board = document.querySelector(".groups");
 const statusLine = document.querySelector(".status");
 const refreshMs = 5000;
 let lastDraw = "";
+let previousLiveDraw = null;
+const drawHighlights = new Map();
 
 function setStatus(message, state = "") {
   if (statusLine.getAttribute("aria-label") !== message) statusLine.setAttribute("aria-label", message);
@@ -94,7 +98,21 @@ function fitNames() {
   overflowing.forEach(([line, size]) => { line.style.fontSize = size + "px"; });
 }
 
-function render(draw) {
+function render(draw, live = false) {
+  const now = performance.now();
+  if (live) {
+    draw.forEach((entries, group) => entries.forEach(([, name], slot) => {
+      const key = group * 8 + slot;
+      if (previousLiveDraw && name !== previousLiveDraw[group][slot][1]) {
+        if (name) drawHighlights.set(key, now);
+        else drawHighlights.delete(key);
+      }
+    }));
+    previousLiveDraw = draw;
+  }
+  for (const [key, started] of drawHighlights) {
+    if (now - started >= 3000) drawHighlights.delete(key);
+  }
   const serialized = JSON.stringify(draw);
   if (serialized === lastDraw) return;
   lastDraw = serialized;
@@ -120,6 +138,11 @@ function render(draw) {
       }
       const row = document.createElement("div");
       row.className = "entry";
+      const highlightedAt = drawHighlights.get(index * 8 + slot);
+      if (highlightedAt !== undefined) {
+        row.classList.add("draw-highlight");
+        row.style.setProperty("--draw-highlight-delay", (highlightedAt - now) + "ms");
+      }
       const badge = document.createElement("span");
       badge.className = "num";
       badge.textContent = id === "" || id == null ? "–" : id;
@@ -187,17 +210,18 @@ function placeTeams(assignments) {
   return {draw, conflicts: Array.from(conflicts)};
 }
 
-function updateStatus() {
-  setStatus("Google Sheets · actualisé à " + new Date().toLocaleTimeString("fr-FR", {
+function updateStatus(readAt) {
+  setStatus("Google Sheets · lu à " + new Date(readAt).toLocaleTimeString("fr-FR", {
     timeZone: "Europe/Paris"
   }), "live");
 }
 
-// Collez ici le lien CSV de l’onglet « tirage » (Fichier > Partager > Publier sur le Web).
-const CSV_TIRAGE = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQmT9ex2UkmxZzhChFKc_3eRmS16dnwLUY2m6QSdGKAqgK4ozWExwwSIzrmkx4BrEBxzIqJYRC9T9-I/pub?gid=170833665&single=true&output=csv";
+// Pour l’hébergement actuel, collez ici l’URL /exec du déploiement.
+const API_URL = "https://script.google.com/macros/s/AKfycbwfNdyYPo6VW4gvq33Ezg3Cv8emRFJBSWzXTNQC42lwVu18f6tP5wHORWrf8L-sgq_yPA/exec";
 let reading = false;
-const drawCacheKey = "congres-tirage-display:" + CSV_TIRAGE;
 let hasData = false;
+let lastReadAt = 0;
+const drawCacheKey = "congres-tirage-display:apps-script:tirage-v1";
 
 function loadCachedDraw() {
   try {
@@ -220,70 +244,66 @@ function cacheDraw(draw) {
   }
 }
 
-function parseCsv(text) {
-  const rows = [];
-  let row = [];
-  let field = "";
-  let quoted = false;
-  const content = text.replace(/^\uFEFF/, "");
-  for (let i = 0; i < content.length; i++) {
-    const char = content[i];
-    if (quoted) {
-      if (char === '"' && content[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else if (char === '"') {
-        quoted = false;
-      } else {
-        field += char;
-      }
-    } else if (char === '"' && field === "") {
-      quoted = true;
-    } else if (char === ",") {
-      row.push(field);
-      field = "";
-    } else if (char === "\r" || char === "\n") {
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
-      if (char === "\r" && content[i + 1] === "\n") i++;
-    } else {
-      field += char;
-    }
+function readDrawPayload() {
+  if (window.google?.script?.run) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Délai de lecture dépassé")), 10000);
+      window.google.script.run
+        .withSuccessHandler(payload => {
+          clearTimeout(timer);
+          resolve(payload);
+        })
+        .withFailureHandler(error => {
+          clearTimeout(timer);
+          reject(error);
+        })
+        .lireTirageCongres();
+    });
   }
-  if (quoted) throw new Error("CSV incomplet");
-  if (field || row.length) rows.push([...row, field]);
-  return rows;
+
+  return (async () => {
+    const url = new URL(API_URL);
+    if (url.origin !== "https://script.google.com" ||
+        !/^\/macros\/s\/[\w-]+\/exec$/.test(url.pathname)) {
+      throw new Error("URL du déploiement /exec requise");
+    }
+    const response = await fetch(url, {
+      cache: "no-store",
+      credentials: "omit",
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw new Error("Application Apps Script indisponible");
+    return response.json();
+  })();
 }
 
 async function refresh() {
-  if (!CSV_TIRAGE || reading) return;
+  if (reading) return;
+  if (!API_URL && !window.google?.script?.run) {
+    setStatus("URL Apps Script à configurer", "error");
+    return;
+  }
   reading = true;
   setStatus("Mise à jour en cours", "loading");
   try {
-    const url = new URL(CSV_TIRAGE);
-    if (url.origin !== "https://docs.google.com" ||
-        !/^\/spreadsheets\/d\/e\/[\w-]+\/pub$/.test(url.pathname) ||
-        url.searchParams.get("output") !== "csv" || !/^\d+$/.test(url.searchParams.get("gid") || "")) {
-      throw new Error("Lien CSV de l’onglet requis");
+    const payload = await readDrawPayload();
+    const readAt = Date.parse(payload?.readAt);
+    const rows = payload?.rows;
+    if (payload?.ok !== true || !Number.isFinite(readAt) || readAt < lastReadAt ||
+        !Array.isArray(rows) || rows.length !== 64 || !rows.every(row =>
+          Array.isArray(row) && row.length === 3 && row.every(value => typeof value === "string"))) {
+      throw new Error("Réponse de tirage invalide");
     }
-    const response = await fetch(url, {cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(10000)});
-    if (!response.ok || response.headers.get("content-type")?.includes("text/html")) {
-      throw new Error("CSV indisponible");
-    }
-    const rows = parseCsv(await response.text());
-    if (rows[0]?.length < 3 || !rows.length) throw new Error("En-têtes A à C requis");
-    const assignments = decodeAssignments(rows.slice(1, 65));
-    const {draw, conflicts} = placeTeams(assignments);
-    render(draw);
-    cacheDraw(draw);
-    hasData = true;
+    const {draw, conflicts} = placeTeams(decodeAssignments(rows));
     if (conflicts.length) {
       setStatus("Cases attribuées plusieurs fois · " + conflicts.join(" · "), "error");
-    } else {
-      updateStatus();
+      return;
     }
+    render(draw, true);
+    cacheDraw(draw);
+    lastReadAt = readAt;
+    hasData = true;
+    updateStatus(readAt);
   } catch {
     setStatus(hasData ? "Connexion interrompue · dernier affichage conservé" : "Tirage momentanément indisponible", "error");
   } finally {
